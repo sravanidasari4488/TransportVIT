@@ -70,6 +70,13 @@ const arrivalSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  // 'gps-auto' = detected from tracker data; occupancy/weather/traffic are
+  // placeholders in that case, not measured values.
+  source: {
+    type: String,
+    enum: ['gps-auto', 'manual'],
+    default: 'manual'
+  },
   isActive: {
     type: Boolean,
     default: true

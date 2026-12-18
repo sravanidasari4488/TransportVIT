@@ -1,3 +1,5 @@
+const { ARRIVAL_RADIUS_METERS } = require("../constants");
+
 /**
  * Calculate distance between two coordinates using Haversine formula
  * Returns distance in meters
@@ -26,7 +28,7 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
  * @param {number} radiusMeters - Radius in meters (default 50)
  * @returns {boolean} - True if within radius
  */
-function isWithinRadius(busLat, busLon, stopLat, stopLon, radiusMeters = 50) {
+function isWithinRadius(busLat, busLon, stopLat, stopLon, radiusMeters = ARRIVAL_RADIUS_METERS) {
   const distance = calculateDistance(busLat, busLon, stopLat, stopLon);
   return distance <= radiusMeters;
 }
@@ -39,16 +41,16 @@ function isWithinRadius(busLat, busLon, stopLat, stopLon, radiusMeters = 50) {
  * @param {number} radiusMeters - Radius in meters (default 50)
  * @returns {Object|null} - Nearest stop within radius or null
  */
-function findNearestStop(busLat, busLon, stops, radiusMeters = 50) {
+function findNearestStop(busLat, busLon, stops, radiusMeters = ARRIVAL_RADIUS_METERS) {
   let nearestStop = null;
   let minDistance = Infinity;
 
   stops.forEach(stop => {
     // Handle both formats: {lat, lon} or {location: {lat, lon}}
-    const stopLat = stop.lat || stop.location?.lat;
-    const stopLon = stop.lon || stop.location?.lon || stop.location?.lng;
-    
-    if (stopLat && stopLon) {
+    const stopLat = stop.lat ?? stop.location?.lat;
+    const stopLon = stop.lon ?? stop.location?.lon ?? stop.location?.lng;
+
+    if (Number.isFinite(stopLat) && Number.isFinite(stopLon)) {
       const distance = calculateDistance(busLat, busLon, stopLat, stopLon);
       
       if (distance <= radiusMeters && distance < minDistance) {
@@ -72,17 +74,3 @@ module.exports = {
   isWithinRadius,
   findNearestStop
 };
-
-
-
-
-
-
-
-
-
-
-
-
-
-

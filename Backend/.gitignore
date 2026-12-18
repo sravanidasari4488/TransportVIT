@@ -99,3 +99,6 @@ build/
 # Temporary files
 *.tmp
 *.temp
+
+# Legacy env filename (was committed by mistake once)
+env

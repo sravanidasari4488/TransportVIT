@@ -13,7 +13,7 @@ import { useRouter } from "expo-router";
 import { Bus, Users, ChevronRight } from "lucide-react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useTheme } from "../(auth)/context/ThemeContext";
-import { getApiCandidates } from "../config/api";
+import { fetchJsonWithFallback } from "../utils/http";
 
 type RouteRow = {
   routeId: string;
@@ -40,21 +40,6 @@ export default function ManageStudents() {
       { title: "Guntur", items: gv },
     ];
   }, [routes]);
-
-  const fetchJsonWithFallback = async (endpoint: string, options?: RequestInit) => {
-    const urls = getApiCandidates(endpoint);
-    let lastError: any = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, options);
-        const json = await res.json();
-        return { res, json };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error("Network request failed");
-  };
 
   const fetchStudentCount = async (routeId: string): Promise<number> => {
     const { res, json } = await fetchJsonWithFallback(
