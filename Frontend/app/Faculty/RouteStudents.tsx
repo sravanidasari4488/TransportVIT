@@ -30,7 +30,7 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { useTheme } from "../(auth)/context/ThemeContext";
 import { isPickingFileRef } from "../(auth)/context/AuthProvider";
-import { getApiCandidates } from "../config/api";
+import { fetchJsonWithFallback } from "../utils/http";
 
 type StudentRow = {
   id: string;
@@ -78,21 +78,6 @@ export default function RouteStudents() {
   const [editPaid, setEditPaid] = useState(false);
   const [routePickerOpen, setRoutePickerOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
-
-  const fetchJsonWithFallback = async (endpoint: string, options?: RequestInit) => {
-    const urls = getApiCandidates(endpoint);
-    let lastError: any = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, options);
-        const json = await res.json();
-        return { res, json };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error("Network request failed");
-  };
 
   const mapStudent = (u: any): StudentRow => ({
     id: String(u.id || u._id || ""),
@@ -301,22 +286,10 @@ export default function RouteStudents() {
       formData.append("routeId", routeId);
       formData.append("selectedRoute", routeId);
 
-      const urls = getApiCandidates("/api/admin/upload-students-csv");
-      let response: Response | null = null;
-      let json: any = null;
-
-      for (const url of urls) {
-        try {
-          const res = await fetch(url, { method: "POST", body: formData });
-          json = await res.json();
-          response = res;
-          break;
-        } catch {
-          // try next
-        }
-      }
-
-      if (!response) throw new Error("Upload request failed");
+      const { res: response, json } = await fetchJsonWithFallback("/api/admin/upload-students-csv", {
+        method: "POST",
+        body: formData,
+      });
 
       if (!response.ok || !json?.success) {
         const errList = Array.isArray(json?.errors) ? json.errors : json?.error ? [json.error] : [];

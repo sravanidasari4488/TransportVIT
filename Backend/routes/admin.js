@@ -7,7 +7,13 @@ const {
   deleteUpload,
 } = require("../controllers/adminController");
 
+const { authenticate, requireRole } = require("../middleware/auth");
+const { ROLES } = require("../constants");
+
 const router = express.Router();
+
+// Everything below is admin-only.
+router.use(authenticate, requireRole(ROLES.ADMIN));
 
 router.post("/upload-students-csv", uploadStudentsCsv);
 router.post("/upload-csv", uploadStudentsCsv);

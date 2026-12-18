@@ -1,5 +1,7 @@
 const Arrival = require('../models/Arrival');
 const BusRoute = require('../models/BusRoute');
+const { emitToRoute } = require("../realtime/socket");
+const { SOCKET_EVENTS } = require("../constants");
 
 // Record a new arrival
 const recordArrival = async (req, res) => {
@@ -73,28 +75,20 @@ const recordArrival = async (req, res) => {
 
     await arrival.save();
 
-    // Emit socket event to notify clients subscribed to this route
-    if (global.io) {
-      // Emit to route room (normalized to uppercase)
-      const routeRoom = `route-${normalizedRouteId}`;
-      const arrivalData = {
-        routeId: normalizedRouteId, // Always uppercase for consistency
-        busNumber: arrival.busNumber,
-        stopName: arrival.stopName,
-        scheduledTime: arrival.scheduledTime,
-        actualTime: arrival.actualTime,
-        arrivalTimestamp: arrival.arrivalTimestamp,
-        delay: arrival.delay,
-        status: arrival.status,
-        location: arrival.location,
-        occupancy: arrival.occupancy,
-        passengerCount: arrival.passengerCount
-      };
-      
-      global.io.to(routeRoom).emit('arrival-update', arrivalData);
-      console.log(`📢 Emitted arrival-update event to room ${routeRoom} for route ${normalizedRouteId}, stop ${stopName}`);
-      console.log(`📦 Emitted data:`, JSON.stringify(arrivalData, null, 2));
-    }
+    // Notify clients subscribed to this route
+    emitToRoute(normalizedRouteId, SOCKET_EVENTS.ARRIVAL_UPDATE, {
+      routeId: normalizedRouteId,
+      busNumber: arrival.busNumber,
+      stopName: arrival.stopName,
+      scheduledTime: arrival.scheduledTime,
+      actualTime: arrival.actualTime,
+      arrivalTimestamp: arrival.arrivalTimestamp,
+      delay: arrival.delay,
+      status: arrival.status,
+      location: arrival.location,
+      occupancy: arrival.occupancy,
+      passengerCount: arrival.passengerCount
+    });
 
     res.status(201).json({
       success: true,

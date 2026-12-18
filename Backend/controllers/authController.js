@@ -1,24 +1,23 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 const User = require("../models/User");
+const config = require("../config");
+const {
+  ROLES,
+  OTP_TTL_MS,
+  OTP_MAX_ATTEMPTS,
+  MIN_PASSWORD_LENGTH,
+  BCRYPT_ROUNDS,
+} = require("../constants");
 
-const OTP_TTL_MS = 10 * 60 * 1000;
+// NOTE: in-memory store; resets on restart and is per-instance. Move to
+// Redis or a Mongo TTL collection if the API is ever scaled horizontally.
 const otpStore = new Map();
 
-const getJwtSecret = () => process.env.JWT_SECRET || "dev_jwt_secret_change_me";
-const ADMIN_USERNAME = "admin@vitap";
-const ADMIN_DEFAULT_PASSWORD = "vitap@123";
-
-const signToken = (payload) => jwt.sign(payload, getJwtSecret(), { expiresIn: "7d" });
-
-const getUserFromAuthHeader = async (authHeader) => {
-  const token = (authHeader || "").startsWith("Bearer ") ? authHeader.slice(7) : null;
-  if (!token) return null;
-  const payload = jwt.verify(token, getJwtSecret());
-  const user = await User.findById(payload.id);
-  return user || null;
-};
+const signToken = (payload) =>
+  jwt.sign(payload, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
 
 const buildDefaultPasswordCandidates = (name = "") => {
   const raw = String(name || "").trim();
@@ -35,10 +34,10 @@ const buildDefaultPasswordCandidates = (name = "") => {
 };
 
 const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT || 587),
-  secure: process.env.SMTP_SECURE === "true",
-  auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+  host: config.smtp.host,
+  port: config.smtp.port,
+  secure: config.smtp.secure,
+  auth: config.smtp.user ? { user: config.smtp.user, pass: config.smtp.pass } : undefined,
 });
 
 const normalizeBusRoute = (route) => {
@@ -61,16 +60,22 @@ const sanitizeUser = (userDoc) => ({
   isFirstLogin: !!userDoc.isFirstLogin,
 });
 
-async function ensureDefaultAdmin() {
-  let admin = await User.findOne({ role: "admin", email: ADMIN_USERNAME });
+/**
+ * Creates the admin account on first run, only when ADMIN_PASSWORD is set in
+ * the environment. There is no built-in default password.
+ */
+async function ensureAdminFromEnv() {
+  const { email, password } = config.admin;
+  if (!password) return null;
+  let admin = await User.findOne({ role: ROLES.ADMIN, email });
   if (!admin) {
     admin = await User.create({
       regNo: "ADMIN",
       name: "Transport Admin",
       displayName: "Transport Admin",
-      email: ADMIN_USERNAME,
-      password: await bcrypt.hash(ADMIN_DEFAULT_PASSWORD, 10),
-      role: "admin",
+      email,
+      password: await bcrypt.hash(password, BCRYPT_ROUNDS),
+      role: ROLES.ADMIN,
       isFirstLogin: false,
       paidStatus: "Paid",
       dues: 0,
@@ -78,10 +83,11 @@ async function ensureDefaultAdmin() {
   }
   return admin;
 }
+exports.ensureAdminFromEnv = ensureAdminFromEnv;
 
 exports.login = async (req, res) => {
   try {
-    const role = (req.body.role || "student").toString().toLowerCase();
+    const role = (req.body.role || ROLES.STUDENT).toString().toLowerCase();
     const username = (req.body.username || req.body.regNo || "").toString().trim();
     const password = (req.body.password || "").toString();
 
@@ -91,15 +97,14 @@ exports.login = async (req, res) => {
 
     let user;
 
-    if (role === "admin") {
-      const admin = await ensureDefaultAdmin();
-      if (username.toLowerCase() !== ADMIN_USERNAME) {
+    if (role === ROLES.ADMIN) {
+      user = await User.findOne({ role: ROLES.ADMIN, email: username.toLowerCase() });
+      if (!user || !user.password) {
         return res.status(401).json({ success: false, error: "Invalid admin credentials" });
       }
-      user = admin;
     } else {
       const regNo = username.toUpperCase();
-      user = await User.findOne({ regNo, role: "student" });
+      user = await User.findOne({ regNo, role: ROLES.STUDENT });
       if (!user || !user.password) {
         return res.status(401).json({ success: false, error: "Invalid student credentials" });
       }
@@ -109,11 +114,11 @@ exports.login = async (req, res) => {
 
     // Migration-safe fallback for first login when old uploads used
     // slightly different "name@123" formatting.
-    if (!ok && user.role === "student" && user.isFirstLogin) {
+    if (!ok && user.role === ROLES.STUDENT && user.isFirstLogin) {
       const defaultCandidates = buildDefaultPasswordCandidates(user.name || user.displayName || "");
       if (defaultCandidates.includes(password)) {
         ok = true;
-        user.password = await bcrypt.hash(password, 10);
+        user.password = await bcrypt.hash(password, BCRYPT_ROUNDS);
       }
     }
 
@@ -128,8 +133,6 @@ exports.login = async (req, res) => {
     const busRoute = normalizeBusRoute(
       freshUser?.busRoute || freshUser?.selectedRoute || user.busRoute || user.selectedRoute
     );
-
-    console.log(`[Login] regNo=${user.regNo} busRoute=${busRoute ?? "null"}`);
 
     const token = signToken({
       id: user._id.toString(),
@@ -160,8 +163,8 @@ exports.changePassword = async (req, res) => {
     if (!regNo || !oldPassword || !newPassword) {
       return res.status(400).json({ success: false, error: "regNo, oldPassword and newPassword are required" });
     }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ success: false, error: "New password must be at least 8 characters" });
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ success: false, error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters` });
     }
 
     const user = await User.findOne({ regNo });
@@ -174,7 +177,7 @@ exports.changePassword = async (req, res) => {
       return res.status(401).json({ success: false, error: "Old password is incorrect" });
     }
 
-    user.password = await bcrypt.hash(newPassword, 10);
+    user.password = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
     user.isFirstLogin = false;
     await user.save();
 
@@ -189,21 +192,24 @@ exports.requestOtp = async (req, res) => {
     const regNo = (req.body.regNo || "").toString().trim().toUpperCase();
     if (!regNo) return res.status(400).json({ success: false, error: "regNo is required" });
 
-    const user = await User.findOne({ regNo, role: "student" });
+    const user = await User.findOne({ regNo, role: ROLES.STUDENT });
     if (!user) return res.status(404).json({ success: false, error: "Student not found" });
 
-    const otp = `${Math.floor(100000 + Math.random() * 900000)}`;
-    otpStore.set(regNo, { otp, expiresAt: Date.now() + OTP_TTL_MS });
+    const otp = String(crypto.randomInt(100000, 1000000));
+    otpStore.set(regNo, { otp, attempts: 0, expiresAt: Date.now() + OTP_TTL_MS });
 
-    if (process.env.SMTP_USER) {
+    if (config.smtp.user) {
       await transporter.sendMail({
-        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        from: config.smtp.from,
         to: user.email,
         subject: "Transport App Password Reset OTP",
         text: `Your OTP is ${otp}. It will expire in 10 minutes.`,
       });
+    } else if (!config.isProduction) {
+      console.log(`[dev] OTP for ${regNo}: ${otp}`);
     } else {
-      console.log(`OTP for ${regNo}: ${otp}`);
+      otpStore.delete(regNo);
+      return res.status(503).json({ success: false, error: "Email delivery is not configured" });
     }
 
     return res.json({ success: true, message: "OTP sent to registered email" });
@@ -221,8 +227,8 @@ exports.verifyOtpAndResetPassword = async (req, res) => {
     if (!regNo || !otp || !newPassword) {
       return res.status(400).json({ success: false, error: "regNo, otp, newPassword are required" });
     }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ success: false, error: "New password must be at least 8 characters" });
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ success: false, error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters` });
     }
 
     const record = otpStore.get(regNo);
@@ -230,14 +236,19 @@ exports.verifyOtpAndResetPassword = async (req, res) => {
       otpStore.delete(regNo);
       return res.status(400).json({ success: false, error: "OTP expired or not found" });
     }
+    record.attempts += 1;
+    if (record.attempts > OTP_MAX_ATTEMPTS) {
+      otpStore.delete(regNo);
+      return res.status(429).json({ success: false, error: "Too many attempts. Request a new OTP." });
+    }
     if (record.otp !== otp) {
       return res.status(400).json({ success: false, error: "Invalid OTP" });
     }
 
-    const user = await User.findOne({ regNo, role: "student" });
+    const user = await User.findOne({ regNo, role: ROLES.STUDENT });
     if (!user) return res.status(404).json({ success: false, error: "Student not found" });
 
-    user.password = await bcrypt.hash(newPassword, 10);
+    user.password = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
     user.isFirstLogin = false;
     await user.save();
     otpStore.delete(regNo);
@@ -250,33 +261,26 @@ exports.verifyOtpAndResetPassword = async (req, res) => {
 
 exports.me = async (req, res) => {
   try {
-    const user = await getUserFromAuthHeader(req.headers.authorization || "");
+    const user = await User.findById(req.auth.id);
     if (!user) return res.status(404).json({ success: false, error: "User not found" });
-
     return res.json({ success: true, user: sanitizeUser(user) });
   } catch (error) {
-    return res.status(401).json({ success: false, error: "Invalid token" });
+    return res.status(500).json({ success: false, error: "Could not load user" });
   }
 };
 
 exports.getStudentRoute = async (req, res) => {
   try {
-    const user = await getUserFromAuthHeader(req.headers.authorization || "");
+    const user = await User.findById(req.auth.id);
     if (!user) return res.status(401).json({ success: false, error: "Invalid token" });
-    if (user.role !== "student") {
+    if (user.role !== ROLES.STUDENT) {
       return res.status(403).json({ success: false, error: "Only students can access this endpoint" });
     }
     if (!user.busRoute) {
       return res.status(404).json({ success: false, error: "No route assigned for this student" });
     }
-
-    return res.json({
-      success: true,
-      route: {
-        routeName: user.busRoute,
-      },
-    });
+    return res.json({ success: true, route: { routeName: user.busRoute } });
   } catch (error) {
-    return res.status(401).json({ success: false, error: "Invalid token" });
+    return res.status(500).json({ success: false, error: "Could not load route" });
   }
 };

@@ -5,7 +5,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { Upload, FileText, CheckCircle, AlertCircle, Eye, Pencil, Trash2, RefreshCcw } from "lucide-react-native";
 import { useTheme } from "../(auth)/context/ThemeContext";
 import { isPickingFileRef } from "../(auth)/context/AuthProvider";
-import { getApiCandidates } from "../config/api";
+import { fetchJsonWithFallback as apiFetch } from "../utils/http";
 
 type UploadSummary = {
   _id: string;
@@ -33,20 +33,9 @@ export default function RouteUploadPage() {
   const routeFiles = useMemo(() => files.filter((f) => (f.route || "").toUpperCase() === route), [files, route]);
 
   const fetchJsonWithFallback = async (endpoint: string, options?: RequestInit) => {
-    const urls = getApiCandidates(endpoint);
-    let lastError: any = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, options);
-        const json = await res.json();
-        const base = url.replace(endpoint, "");
-        setActiveBaseUrl(base);
-        return { res, json };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error("Network request failed");
+    const { res, json, baseUrl } = await apiFetch(endpoint, options);
+    setActiveBaseUrl(baseUrl);
+    return { res, json };
   };
 
   const loadFiles = useCallback(async () => {
@@ -90,36 +79,16 @@ export default function RouteUploadPage() {
       const isCsv = (file.name || "").toLowerCase().endsWith(".csv");
       const endpoint = mode === "create" ? "/api/admin/upload-students-csv" : `/api/admin/files/${fileId}`;
       const method = mode === "create" ? "POST" : "PUT";
-      const urls = getApiCandidates(endpoint);
-      let response: Response | null = null;
-      let result: any = null;
-      let lastError: any = null;
+      // Build the multipart body once; the helper retries it across base URLs.
+      const formData = new FormData();
+      formData.append("csvFile", {
+        uri: file.uri,
+        type: isCsv ? "text/csv" : "application/octet-stream",
+        name: file.name || "students.csv",
+      } as any);
+      formData.append("selectedRoute", route);
 
-      for (const url of urls) {
-        try {
-          // Build a fresh multipart body per attempt.
-          const formData = new FormData();
-          formData.append("csvFile", {
-            uri: file.uri,
-            type: isCsv ? "text/csv" : "application/octet-stream",
-            name: file.name || "students.csv",
-          } as any);
-          formData.append("selectedRoute", route);
-
-          const res = await fetch(url, { method, body: formData });
-          const json = await res.json();
-          setActiveBaseUrl(url.replace(endpoint, ""));
-          response = res;
-          result = json;
-          break;
-        } catch (error) {
-          lastError = error;
-        }
-      }
-
-      if (!response) {
-        throw lastError || new Error("Network request failed while uploading file");
-      }
+      const { res: response, json: result } = await fetchJsonWithFallback(endpoint, { method, body: formData });
 
       if (!response.ok || !result.success) {
         const firstError = result.errors?.[0] || result.error || "Request failed";
